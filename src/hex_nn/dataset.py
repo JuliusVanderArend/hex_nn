@@ -15,7 +15,10 @@ def _build_planes(sample: RawSample) -> np.ndarray:
     planes = np.zeros((NUM_CHANNELS, BOARD_SIZE, BOARD_SIZE), dtype=np.float32)
     planes[0] = sample.red
     planes[1] = sample.blue
-    planes[2].fill(1.0 if sample.player == 0 else 0.0)
+    planes[2].fill(1.0 if sample.player == 0 else 0.0)  # player-to-move plane
+    # Placeholder channels for last move, virtual start, virtual end
+    # These allow us to keep the tensor shape aligned with the C++ expectations
+    # even before richer features are added.
     return planes
 
 
