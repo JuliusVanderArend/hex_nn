@@ -17,6 +17,10 @@ class RawSample:
     player: int
     red: np.ndarray
     blue: np.ndarray
+    turn: np.ndarray
+    last_move: np.ndarray
+    conn_start: np.ndarray
+    conn_end: np.ndarray
     policy: np.ndarray
     value: float
 
@@ -41,6 +45,10 @@ def parse_line(line: str) -> RawSample:
         player=int(payload["player"]),
         red=_as_plane(payload["red"]),
         blue=_as_plane(payload["blue"]),
+        turn=_as_plane(payload["turn"]),
+        last_move=_as_plane(payload["last_move"]),
+        conn_start=_as_plane(payload["conn_start"]),
+        conn_end=_as_plane(payload["conn_end"]),
         policy=_as_policy(payload["policy"]),
         value=float(payload["value"]),
     )

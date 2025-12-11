@@ -43,7 +43,11 @@ def main() -> None:
     dataset = HexDataset(args.data)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, num_workers=2)
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = torch.device("cuda")
+    print("using device: " + device.type)
+    print(
+        f"training on {len(dataset)} samples, {len(loader)} batches of size {args.batch_size} on {device}"
+    )
     model = HexPolicyValueNet(input_channels=args.channels, num_blocks=args.num_blocks).to(device)
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     criterion_policy = nn.CrossEntropyLoss()
