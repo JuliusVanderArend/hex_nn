@@ -36,6 +36,14 @@ def save_checkpoint(path: Path, model: nn.Module, optimizer: optim.Optimizer, ep
     }
     torch.save(payload, path)
 
+def get_best_device() -> torch.device:
+    # Prefer Apple Silicon (MPS) if available, then CUDA, otherwise CPU.
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_built() and torch.backends.mps.is_available():
+        return torch.device("mps")
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")
+
 
 def main() -> None:
     args = parse_args()
@@ -43,7 +51,11 @@ def main() -> None:
     dataset = HexDataset(args.data)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, num_workers=2)
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    device = get_best_device()
+    print("using device: " + device.type)
+    print(
+        f"training on {len(dataset)} samples, {len(loader)} batches of size {args.batch_size} on {device}"
+    )
     model = HexPolicyValueNet(input_channels=args.channels, num_blocks=args.num_blocks).to(device)
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     criterion_policy = nn.CrossEntropyLoss()

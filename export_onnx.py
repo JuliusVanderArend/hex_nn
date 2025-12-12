@@ -4,9 +4,20 @@ import argparse
 from pathlib import Path
 
 import torch
+import torch.nn as nn
 
 from hex_nn.model import HexPolicyValueNet
 
+class InferenceWrapper(nn.Module):
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, x):
+        policy_logits, value = self.model(x)
+        # Apply Softmax to Policy during export only
+        policy_probs = torch.softmax(policy_logits, dim=1)
+        return policy_probs, value
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Export trained model to ONNX")
@@ -24,10 +35,10 @@ def main() -> None:
     state = torch.load(args.checkpoint, map_location=device)
     model.load_state_dict(state["model_state"])
     model.eval()
-
+    export_model = InferenceWrapper(model)
     dummy = torch.zeros(1, args.channels, 11, 11, dtype=torch.float32)
     torch.onnx.export(
-        model,
+        export_model,
         dummy,
         args.output,
         input_names=["state"],

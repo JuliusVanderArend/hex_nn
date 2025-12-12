@@ -13,12 +13,19 @@ from .io import RawSample, load_selfplay_file
 
 def _build_planes(sample: RawSample) -> np.ndarray:
     planes = np.zeros((NUM_CHANNELS, BOARD_SIZE, BOARD_SIZE), dtype=np.float32)
+
+    # 1. Basic Board State
     planes[0] = sample.red
     planes[1] = sample.blue
-    planes[2].fill(1.0 if sample.player == 0 else 0.0)  # player-to-move plane
-    # Placeholder channels for last move, virtual start, virtual end
-    # These allow us to keep the tensor shape aligned with the C++ expectations
-    # even before richer features are added.
+
+    # 2. Turn Indicator (Now read directly from C++ output)
+    planes[2] = sample.turn
+
+    # 3. Advanced Features (Now read directly from C++ output)
+    planes[3] = sample.last_move
+    planes[4] = sample.conn_start
+    planes[5] = sample.conn_end
+
     return planes
 
 
