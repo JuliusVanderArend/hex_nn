@@ -26,11 +26,15 @@ def main():
         help="Path to GTP engine (e.g., MoHex)",
     )
     parser.add_argument(
+        "--engine-arg",
         "--engine-args",
-        type=str,
-        nargs="*",
+        dest="engine_args",
+        action="append",
         default=[],
-        help="Arguments to pass to the engine",
+        help=(
+            "Extra argument passed to the engine executable. "
+            "Use the flag multiple times for multiple args."
+        ),
     )
     parser.add_argument(
         "--games",
@@ -55,6 +59,16 @@ def main():
         default=11,
         help="Board size (default: 11)",
     )
+    parser.add_argument(
+        "--gtp-command",
+        action="append",
+        default=[],
+        help=(
+            "Optional GTP command to run after boardsize/clear to tune the engine. "
+            "Repeat the flag for multiple commands (e.g., "
+            "--gtp-command 'param_mohex max_time 0.5')."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -76,6 +90,7 @@ def main():
             engine_path=engine_path,
             engine_args=args.engine_args,
             board_size=args.board_size,
+            init_commands=args.gtp_command,
         )
         runner.play_games(args.games, args.output)
     else:

@@ -100,6 +100,10 @@ class GTPClient:
 
         return GTPResponse(success=success, response=response_text)
 
+    def run_command(self, command: str) -> GTPResponse:
+        """Send an arbitrary GTP command (e.g., parameter tweaks)."""
+        return self._send_command(command)
+
     def set_boardsize(self, size: int = BOARD_SIZE) -> GTPResponse:
         """Set the board size."""
         return self._send_command(f"boardsize {size}")

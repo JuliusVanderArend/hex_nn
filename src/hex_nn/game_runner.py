@@ -163,6 +163,7 @@ class GameRunner:
         engine_path: str | Path,
         engine_args: Optional[List[str]] = None,
         board_size: int = BOARD_SIZE,
+        init_commands: Optional[List[str]] = None,
     ):
         """
         Initialize the game runner.
@@ -171,10 +172,14 @@ class GameRunner:
             engine_path: Path to the GTP engine (MoHex)
             engine_args: Optional arguments for the engine
             board_size: Size of the Hex board (default 11)
+            init_commands: Optional list of GTP commands (e.g.,
+                "param_mohex max_time 0.5") that are sent after
+                boardsize/clear to configure the engine before every game
         """
         self.engine_path = Path(engine_path)
         self.engine_args = engine_args or []
         self.board_size = board_size
+        self.init_commands = init_commands or []
 
     def play_game(self) -> Optional[GameRecord]:
         """
@@ -191,6 +196,12 @@ class GameRunner:
             with GTPClient(self.engine_path, self.engine_args) as engine:
                 engine.set_boardsize(self.board_size)
                 engine.clear_board()
+
+                for command in self.init_commands:
+                    response = engine.run_command(command)
+                    if not response.success:
+                        print(f"Engine init command failed: {command} -> {response.response}")
+                        return None
 
                 while True:
                     # Record position BEFORE the move
