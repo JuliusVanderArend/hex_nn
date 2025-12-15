@@ -1,0 +1,419 @@
+"""
+Game runner for generating training data from MoHex vs MoHex self-play.
+
+Plays games using GTP protocol and records positions for training.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import List, Optional, Tuple
+import numpy as np
+
+from .constants import BOARD_SIZE, BOARD_AREA
+from .gtp_client import GTPClient, vertex_to_coords, move_to_index
+
+
+# Player constants
+BLACK = 0  # First player, connects top-bottom (like RED in hex framework)
+WHITE = 1  # Second player, connects left-right (like BLUE in hex framework)
+
+
+@dataclass
+class Position:
+    """A single game position with the move that was played."""
+    player: int  # 0 = BLACK (to move), 1 = WHITE (to move)
+    red: np.ndarray  # BLACK stones (11x11)
+    blue: np.ndarray  # WHITE stones (11x11)
+    turn_plane: np.ndarray  # All 1s if BLACK to move, all 0s if WHITE
+    last_move: np.ndarray  # One-hot for previous move location
+    move_played: Tuple[int, int]  # The move that was actually played (row, col)
+    # Connectivity planes - computed later or left as zeros
+    conn_start: np.ndarray = field(default_factory=lambda: np.zeros((BOARD_SIZE, BOARD_SIZE), dtype=np.float32))
+    conn_end: np.ndarray = field(default_factory=lambda: np.zeros((BOARD_SIZE, BOARD_SIZE), dtype=np.float32))
+
+
+@dataclass
+class GameRecord:
+    """Complete record of a game."""
+    positions: List[Position]
+    winner: int  # 0 = BLACK won, 1 = WHITE won
+    num_moves: int
+
+
+class HexBoard:
+    """Simple Hex board state tracker."""
+
+    def __init__(self, size: int = BOARD_SIZE):
+        self.size = size
+        self.board = np.zeros((size, size), dtype=np.int8)  # 0=empty, 1=BLACK, 2=WHITE
+        self.last_move: Optional[Tuple[int, int]] = None
+        self.move_history: List[Tuple[int, Tuple[int, int]]] = []  # (player, (row, col))
+
+    def play(self, player: int, row: int, col: int) -> bool:
+        """
+        Play a move.
+
+        Args:
+            player: 0 for BLACK, 1 for WHITE
+            row, col: Board coordinates (0-indexed)
+
+        Returns:
+            True if move was valid and played, False otherwise
+        """
+        if not (0 <= row < self.size and 0 <= col < self.size):
+            return False
+        if self.board[row, col] != 0:
+            return False
+
+        self.board[row, col] = player + 1  # 1 for BLACK, 2 for WHITE
+        self.last_move = (row, col)
+        self.move_history.append((player, (row, col)))
+        return True
+
+    def get_red_plane(self) -> np.ndarray:
+        """Get BLACK stones as a float plane."""
+        return (self.board == 1).astype(np.float32)
+
+    def get_blue_plane(self) -> np.ndarray:
+        """Get WHITE stones as a float plane."""
+        return (self.board == 2).astype(np.float32)
+
+    def get_last_move_plane(self) -> np.ndarray:
+        """Get one-hot plane for last move."""
+        plane = np.zeros((self.size, self.size), dtype=np.float32)
+        if self.last_move is not None:
+            plane[self.last_move[0], self.last_move[1]] = 1.0
+        return plane
+
+    def get_turn_plane(self, player: int) -> np.ndarray:
+        """Get turn indicator plane (all 1s if BLACK to move, all 0s if WHITE)."""
+        if player == BLACK:
+            return np.ones((self.size, self.size), dtype=np.float32)
+        else:
+            return np.zeros((self.size, self.size), dtype=np.float32)
+
+    def is_winner(self, player: int) -> bool:
+        """
+        Check if the given player has won.
+
+        BLACK (player 0) wins by connecting top to bottom.
+        WHITE (player 1) wins by connecting left to right.
+        """
+        stone_value = player + 1
+        visited = np.zeros((self.size, self.size), dtype=bool)
+
+        # Directions for hex grid neighbors
+        directions = [(-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0)]
+
+        def dfs(row: int, col: int) -> bool:
+            if visited[row, col]:
+                return False
+            if self.board[row, col] != stone_value:
+                return False
+
+            visited[row, col] = True
+
+            # Check win condition
+            if player == BLACK and row == self.size - 1:  # Bottom row
+                return True
+            if player == WHITE and col == self.size - 1:  # Right column
+                return True
+
+            # Explore neighbors
+            for dr, dc in directions:
+                nr, nc = row + dr, col + dc
+                if 0 <= nr < self.size and 0 <= nc < self.size:
+                    if dfs(nr, nc):
+                        return True
+            return False
+
+        # Start from appropriate edge
+        if player == BLACK:  # Start from top row
+            for col in range(self.size):
+                if dfs(0, col):
+                    return True
+        else:  # Start from left column
+            for row in range(self.size):
+                if dfs(row, 0):
+                    return True
+
+        return False
+
+    def copy(self) -> "HexBoard":
+        """Create a copy of the board."""
+        new_board = HexBoard(self.size)
+        new_board.board = self.board.copy()
+        new_board.last_move = self.last_move
+        new_board.move_history = self.move_history.copy()
+        return new_board
+
+
+class GameRunner:
+    """
+    Runs games between GTP engines and records training data.
+
+    For MoHex vs MoHex self-play, you can use the same engine path for both.
+    """
+
+    def __init__(
+        self,
+        engine_path: str | Path,
+        engine_args: Optional[List[str]] = None,
+        board_size: int = BOARD_SIZE,
+    ):
+        """
+        Initialize the game runner.
+
+        Args:
+            engine_path: Path to the GTP engine (MoHex)
+            engine_args: Optional arguments for the engine
+            board_size: Size of the Hex board (default 11)
+        """
+        self.engine_path = Path(engine_path)
+        self.engine_args = engine_args or []
+        self.board_size = board_size
+
+    def play_game(self) -> Optional[GameRecord]:
+        """
+        Play a single game of MoHex vs MoHex.
+
+        Returns:
+            GameRecord with all positions and outcome, or None if game failed
+        """
+        positions: List[Position] = []
+        board = HexBoard(self.board_size)
+        current_player = BLACK
+
+        try:
+            with GTPClient(self.engine_path, self.engine_args) as engine:
+                engine.set_boardsize(self.board_size)
+                engine.clear_board()
+
+                while True:
+                    # Record position BEFORE the move
+                    position = Position(
+                        player=current_player,
+                        red=board.get_red_plane(),
+                        blue=board.get_blue_plane(),
+                        turn_plane=board.get_turn_plane(current_player),
+                        last_move=board.get_last_move_plane(),
+                        move_played=(-1, -1),  # Will be set after move
+                    )
+
+                    # Get move from engine
+                    color = "black" if current_player == BLACK else "white"
+                    response = engine.genmove(color)
+
+                    if not response.success:
+                        print(f"Engine error: {response.response}")
+                        return None
+
+                    move_str = response.response.strip().lower()
+
+                    if move_str == "resign":
+                        # Other player wins
+                        winner = 1 - current_player
+                        break
+
+                    # Parse and play the move
+                    row, col = vertex_to_coords(move_str)
+                    position.move_played = (row, col)
+                    positions.append(position)
+
+                    if not board.play(current_player, row, col):
+                        print(f"Invalid move from engine: {move_str}")
+                        return None
+
+                    # Check for winner
+                    if board.is_winner(current_player):
+                        winner = current_player
+                        break
+
+                    # Switch player
+                    current_player = 1 - current_player
+
+                return GameRecord(
+                    positions=positions,
+                    winner=winner,
+                    num_moves=len(positions),
+                )
+
+        except Exception as e:
+            print(f"Error during game: {e}")
+            return None
+
+    def play_games(self, num_games: int, output_path: str | Path) -> int:
+        """
+        Play multiple games and save training data to JSONL.
+
+        Args:
+            num_games: Number of games to play
+            output_path: Path to output JSONL file
+
+        Returns:
+            Number of games successfully completed
+        """
+        output_path = Path(output_path)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+
+        completed = 0
+        total_positions = 0
+
+        with open(output_path, "w", encoding="utf-8") as f:
+            for game_num in range(num_games):
+                print(f"Playing game {game_num + 1}/{num_games}...", end=" ")
+
+                record = self.play_game()
+                if record is None:
+                    print("FAILED")
+                    continue
+
+                # Write positions to JSONL
+                for pos in record.positions:
+                    # Compute value from perspective of player to move
+                    # +1 if they won, -1 if they lost
+                    value = 1.0 if pos.player == record.winner else -1.0
+
+                    # Create one-hot policy for the move played
+                    policy = np.zeros(BOARD_AREA, dtype=np.float32)
+                    move_idx = move_to_index(pos.move_played[0], pos.move_played[1])
+                    policy[move_idx] = 1.0
+
+                    # Build JSON record
+                    sample = {
+                        "player": pos.player,
+                        "red": pos.red.flatten().tolist(),
+                        "blue": pos.blue.flatten().tolist(),
+                        "turn": pos.turn_plane.flatten().tolist(),
+                        "last_move": pos.last_move.flatten().tolist(),
+                        "conn_start": pos.conn_start.flatten().tolist(),
+                        "conn_end": pos.conn_end.flatten().tolist(),
+                        "policy": policy.tolist(),
+                        "value": value,
+                    }
+
+                    f.write(json.dumps(sample) + "\n")
+
+                completed += 1
+                total_positions += record.num_moves
+                winner_str = "BLACK" if record.winner == BLACK else "WHITE"
+                print(f"OK ({record.num_moves} moves, {winner_str} wins)")
+
+        print(f"\nCompleted {completed}/{num_games} games")
+        print(f"Total positions: {total_positions}")
+        print(f"Output: {output_path}")
+
+        return completed
+
+
+class MockGTPEngine:
+    """
+    A mock GTP engine for testing without MoHex.
+
+    Plays random legal moves.
+    """
+
+    def __init__(self, board_size: int = BOARD_SIZE):
+        self.board_size = board_size
+        self.board = np.zeros((board_size, board_size), dtype=np.int8)
+
+    def reset(self):
+        self.board = np.zeros((self.board_size, self.board_size), dtype=np.int8)
+
+    def genmove(self, player: int) -> Tuple[int, int]:
+        """Generate a random legal move."""
+        empty = np.argwhere(self.board == 0)
+        if len(empty) == 0:
+            return (-1, -1)  # No moves
+
+        idx = np.random.randint(len(empty))
+        row, col = empty[idx]
+        self.board[row, col] = player + 1
+        return (int(row), int(col))
+
+
+def play_mock_games(num_games: int, output_path: str | Path) -> int:
+    """
+    Play games using mock random engine (for testing without MoHex).
+
+    Args:
+        num_games: Number of games to play
+        output_path: Path to output JSONL file
+
+    Returns:
+        Number of games completed
+    """
+    output_path = Path(output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    completed = 0
+    total_positions = 0
+
+    with open(output_path, "w", encoding="utf-8") as f:
+        for game_num in range(num_games):
+            positions: List[Position] = []
+            board = HexBoard(BOARD_SIZE)
+            mock_engine = MockGTPEngine(BOARD_SIZE)
+            current_player = BLACK
+
+            while True:
+                # Record position BEFORE the move
+                position = Position(
+                    player=current_player,
+                    red=board.get_red_plane(),
+                    blue=board.get_blue_plane(),
+                    turn_plane=board.get_turn_plane(current_player),
+                    last_move=board.get_last_move_plane(),
+                    move_played=(-1, -1),
+                )
+
+                # Get random move
+                row, col = mock_engine.genmove(current_player)
+                if row == -1:
+                    break  # No legal moves
+
+                position.move_played = (row, col)
+                positions.append(position)
+                board.play(current_player, row, col)
+
+                if board.is_winner(current_player):
+                    winner = current_player
+                    break
+
+                current_player = 1 - current_player
+
+            # Write positions
+            for pos in positions:
+                value = 1.0 if pos.player == winner else -1.0
+                policy = np.zeros(BOARD_AREA, dtype=np.float32)
+                move_idx = move_to_index(pos.move_played[0], pos.move_played[1])
+                policy[move_idx] = 1.0
+
+                sample = {
+                    "player": pos.player,
+                    "red": pos.red.flatten().tolist(),
+                    "blue": pos.blue.flatten().tolist(),
+                    "turn": pos.turn_plane.flatten().tolist(),
+                    "last_move": pos.last_move.flatten().tolist(),
+                    "conn_start": pos.conn_start.flatten().tolist(),
+                    "conn_end": pos.conn_end.flatten().tolist(),
+                    "policy": policy.tolist(),
+                    "value": value,
+                }
+
+                f.write(json.dumps(sample) + "\n")
+
+            completed += 1
+            total_positions += len(positions)
+
+            if (game_num + 1) % 100 == 0:
+                print(f"Completed {game_num + 1}/{num_games} games...")
+
+    print(f"\nCompleted {completed}/{num_games} games")
+    print(f"Total positions: {total_positions}")
+    print(f"Output: {output_path}")
+
+    return completed

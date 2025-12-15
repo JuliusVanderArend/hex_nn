@@ -37,6 +37,10 @@ def main() -> None:
     model.eval()
     export_model = InferenceWrapper(model)
     dummy = torch.zeros(1, args.channels, 11, 11, dtype=torch.float32)
+
+    # Ensure output directory exists
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+
     torch.onnx.export(
         export_model,
         dummy,
@@ -44,7 +48,7 @@ def main() -> None:
         input_names=["state"],
         output_names=["policy", "value"],
         dynamic_axes=None,
-        opset_version=17,
+        opset_version=18,  # Use opset 18 for better compatibility
     )
     print(f"Exported ONNX to {args.output}")
 
