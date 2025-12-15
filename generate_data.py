@@ -69,6 +69,15 @@ def main():
             "--gtp-command 'param_mohex max_time 0.5')."
         ),
     )
+    parser.add_argument(
+        "--gtp-skip-i",
+        action="store_true",
+        help=(
+            "If set, treat the letter 'i' as skipped in GTP coordinates (some engines "
+            "use a b c d e f g h j k ...). MoHex emits the literal 'i', so leave this off "
+            "unless your engine omits it."
+        ),
+    )
 
     args = parser.parse_args()
 
@@ -91,6 +100,7 @@ def main():
             engine_args=args.engine_args,
             board_size=args.board_size,
             init_commands=args.gtp_command,
+            skip_gtp_i=args.gtp_skip_i,
         )
         runner.play_games(args.games, args.output)
     else:

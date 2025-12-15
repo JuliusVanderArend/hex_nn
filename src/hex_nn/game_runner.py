@@ -164,6 +164,7 @@ class GameRunner:
         engine_args: Optional[List[str]] = None,
         board_size: int = BOARD_SIZE,
         init_commands: Optional[List[str]] = None,
+        skip_gtp_i: bool = False,
     ):
         """
         Initialize the game runner.
@@ -175,11 +176,14 @@ class GameRunner:
             init_commands: Optional list of GTP commands (e.g.,
                 "param_mohex max_time 0.5") that are sent after
                 boardsize/clear to configure the engine before every game
+            skip_gtp_i: Whether to treat the column letter 'i' as skipped
+                (some GTP engines omit it to avoid confusion with 'j').
         """
         self.engine_path = Path(engine_path)
         self.engine_args = engine_args or []
         self.board_size = board_size
         self.init_commands = init_commands or []
+        self.skip_gtp_i = skip_gtp_i
 
     def play_game(self) -> Optional[GameRecord]:
         """
@@ -230,7 +234,7 @@ class GameRunner:
                         break
 
                     # Parse and play the move
-                    row, col = vertex_to_coords(move_str)
+                    row, col = vertex_to_coords(move_str, skip_i=self.skip_gtp_i)
                     position.move_played = (row, col)
                     positions.append(position)
 

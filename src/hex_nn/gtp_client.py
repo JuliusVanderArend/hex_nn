@@ -161,7 +161,7 @@ class GTPClient:
         self.quit()
 
 
-def vertex_to_coords(vertex: str) -> Tuple[int, int]:
+def vertex_to_coords(vertex: str, skip_i: bool = False) -> Tuple[int, int]:
     """
     Convert GTP vertex (e.g., "f6") to board coordinates (row, col).
 
@@ -180,11 +180,10 @@ def vertex_to_coords(vertex: str) -> Tuple[int, int]:
     col_char = vertex[0]
     row_num = int(vertex[1:])
 
-    # Convert column: a=0, b=1, ..., h=7, j=8 (skip i), k=9, l=10
-    # Standard GTP skips 'i' to avoid confusion with 'j'
+    # Convert column: a=0, b=1, ... (optionally skip 'i' if engine does so)
     col = ord(col_char) - ord('a')
-    if col_char > 'i':
-        col -= 1  # Adjust for skipped 'i'
+    if skip_i and col_char > 'i':
+        col -= 1
 
     # Row is 1-indexed in GTP
     row = row_num - 1

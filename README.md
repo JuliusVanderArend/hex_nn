@@ -49,6 +49,9 @@ python generate_data.py \
   --output data/mohex_selfplay.jsonl
 ```
 
+MoHex outputs the literal column letter `i`, so leave `--gtp-skip-i` unset when using it.
+If you point `generate_data.py` at an engine that skips `i`, add the `--gtp-skip-i` flag so the coordinate parsing matches that convention.
+
 Each `--gtp-command` is sent once after `boardsize`/`clear_board`, so you can tune search
 limits, threads, or any other MoHex parameter that is available through the GTP shell.
 Once the JSONL file lands in `hex_nn/data`, feed it directly into `train.py` like any
