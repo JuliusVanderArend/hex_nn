@@ -51,6 +51,7 @@ class HexBoard:
         self.board = np.zeros((size, size), dtype=np.int8)  # 0=empty, 1=BLACK, 2=WHITE
         self.last_move: Optional[Tuple[int, int]] = None
         self.move_history: List[Tuple[int, Tuple[int, int]]] = []  # (player, (row, col))
+        self.swapped = False  # Track if swap rule was used
 
     def play(self, player: int, row: int, col: int) -> bool:
         """
@@ -142,12 +143,31 @@ class HexBoard:
 
         return False
 
+    def swap(self) -> None:
+        """
+        Execute swap rule: second player takes first player's stone.
+
+        In Hex swap rule, WHITE (second player) can choose to swap after BLACK's
+        first move. This means WHITE takes over BLACK's stone and BLACK must
+        play as if they were WHITE.
+
+        We implement this by swapping the stone colors on the board.
+        """
+        # Swap all stones: 1 (BLACK) becomes 2 (WHITE) and vice versa
+        new_board = np.zeros_like(self.board)
+        new_board[self.board == 1] = 2  # BLACK -> WHITE
+        new_board[self.board == 2] = 1  # WHITE -> BLACK
+        self.board = new_board
+        self.swapped = True
+        # last_move stays the same (the position is still relevant)
+
     def copy(self) -> "HexBoard":
         """Create a copy of the board."""
         new_board = HexBoard(self.size)
         new_board.board = self.board.copy()
         new_board.last_move = self.last_move
         new_board.move_history = self.move_history.copy()
+        new_board.swapped = self.swapped
         return new_board
 
 
@@ -232,6 +252,15 @@ class GameRunner:
                         # Other player wins
                         winner = 1 - current_player
                         break
+
+                    if move_str in ("swap", "swap-pieces"):
+                        # Swap rule: second player takes first player's position
+                        # Don't record this as a training position (no move played)
+                        board.swap()
+                        # After swap, it's now the first player's turn again
+                        current_player = 1 - current_player
+                        print(f"  [SWAP executed]")
+                        continue
 
                     # Parse and play the move
                     row, col = vertex_to_coords(move_str, skip_i=self.skip_gtp_i)
