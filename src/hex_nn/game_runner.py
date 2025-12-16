@@ -79,8 +79,10 @@ class HexBoard:
         return (self.board == 1).astype(np.float32)
 
     def get_blue_plane(self) -> np.ndarray:
-        """Get WHITE stones as a float plane."""
-        return (self.board == 2).astype(np.float32)
+        """Get WHITE stones as a float plane (transposed to match C++ representation)."""
+        # C++ stores blue stones transposed: physical (r,c) -> bit index (c*BOARD_SIZE + r)
+        # So we transpose the 2D array to match
+        return (self.board == 2).astype(np.float32).T
 
     def get_last_move_plane(self) -> np.ndarray:
         """Get one-hot plane for last move."""
