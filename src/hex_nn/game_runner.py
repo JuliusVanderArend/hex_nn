@@ -26,11 +26,11 @@ class Position:
     """A single game position with the move that was played."""
     player: int  # 0 = BLACK (to move), 1 = WHITE (to move)
     red: np.ndarray  # BLACK stones (11x11)
-    blue: np.ndarray  # WHITE stones (11x11)
+    blue: np.ndarray  # WHITE stones (11x11, transposed to match C++)
     turn_plane: np.ndarray  # All 1s if BLACK to move, all 0s if WHITE
     last_move: np.ndarray  # One-hot for previous move location
     move_played: Tuple[int, int]  # The move that was actually played (row, col)
-    # Connectivity planes - computed later or left as zeros
+    # Connectivity planes for current player's stones
     conn_start: np.ndarray = field(default_factory=lambda: np.zeros((BOARD_SIZE, BOARD_SIZE), dtype=np.float32))
     conn_end: np.ndarray = field(default_factory=lambda: np.zeros((BOARD_SIZE, BOARD_SIZE), dtype=np.float32))
 
@@ -97,6 +97,59 @@ class HexBoard:
             return np.ones((self.size, self.size), dtype=np.float32)
         else:
             return np.zeros((self.size, self.size), dtype=np.float32)
+
+    def get_connectivity_planes(self, player: int) -> Tuple[np.ndarray, np.ndarray]:
+        """
+        Compute connectivity planes for the given player.
+
+        Returns two planes:
+        - conn_start: cells connected to start edge (top for BLACK, left for WHITE)
+        - conn_end: cells connected to end edge (bottom for BLACK, right for WHITE)
+
+        Uses flood-fill from edges to find connected components.
+        """
+        stone_value = player + 1  # 1 for BLACK, 2 for WHITE
+        conn_start = np.zeros((self.size, self.size), dtype=np.float32)
+        conn_end = np.zeros((self.size, self.size), dtype=np.float32)
+
+        # Hex grid neighbors (6 directions)
+        directions = [(-1, 0), (-1, 1), (0, -1), (0, 1), (1, -1), (1, 0)]
+
+        def flood_fill(start_cells: List[Tuple[int, int]], result: np.ndarray) -> None:
+            """Flood fill from start cells through connected stones."""
+            visited = np.zeros((self.size, self.size), dtype=bool)
+            stack = []
+
+            # Initialize with start edge cells that have player's stones
+            for r, c in start_cells:
+                if self.board[r, c] == stone_value:
+                    stack.append((r, c))
+                    visited[r, c] = True
+                    result[r, c] = 1.0
+
+            while stack:
+                r, c = stack.pop()
+                for dr, dc in directions:
+                    nr, nc = r + dr, c + dc
+                    if 0 <= nr < self.size and 0 <= nc < self.size:
+                        if not visited[nr, nc] and self.board[nr, nc] == stone_value:
+                            visited[nr, nc] = True
+                            result[nr, nc] = 1.0
+                            stack.append((nr, nc))
+
+        if player == BLACK:
+            # BLACK connects top (row 0) to bottom (row size-1)
+            start_cells = [(0, c) for c in range(self.size)]
+            end_cells = [(self.size - 1, c) for c in range(self.size)]
+        else:
+            # WHITE connects left (col 0) to right (col size-1)
+            start_cells = [(r, 0) for r in range(self.size)]
+            end_cells = [(r, self.size - 1) for r in range(self.size)]
+
+        flood_fill(start_cells, conn_start)
+        flood_fill(end_cells, conn_end)
+
+        return conn_start, conn_end
 
     def is_winner(self, player: int) -> bool:
         """
@@ -231,6 +284,7 @@ class GameRunner:
 
                 while True:
                     # Record position BEFORE the move
+                    conn_start, conn_end = board.get_connectivity_planes(current_player)
                     position = Position(
                         player=current_player,
                         red=board.get_red_plane(),
@@ -238,6 +292,8 @@ class GameRunner:
                         turn_plane=board.get_turn_plane(current_player),
                         last_move=board.get_last_move_plane(),
                         move_played=(-1, -1),  # Will be set after move
+                        conn_start=conn_start,
+                        conn_end=conn_end,
                     )
 
                     # Get move from engine
@@ -407,6 +463,7 @@ def play_mock_games(num_games: int, output_path: str | Path) -> int:
 
             while True:
                 # Record position BEFORE the move
+                conn_start, conn_end = board.get_connectivity_planes(current_player)
                 position = Position(
                     player=current_player,
                     red=board.get_red_plane(),
@@ -414,6 +471,8 @@ def play_mock_games(num_games: int, output_path: str | Path) -> int:
                     turn_plane=board.get_turn_plane(current_player),
                     last_move=board.get_last_move_plane(),
                     move_played=(-1, -1),
+                    conn_start=conn_start,
+                    conn_end=conn_end,
                 )
 
                 # Get random move
