@@ -17,7 +17,15 @@ Convolutional Neural Network for the Hex game.
    ```
 3. Train the model:
    ```bash
-   python train.py --data data/selfplay_20251210.jsonl --run-name run_001
+   # Automatically loads all .jsonl files from data/ folder
+   python train.py --run-name run_001
+
+   # Or specify files explicitly
+   python train.py --data data/file1.jsonl data/file2.jsonl --run-name run_001
+   ```
+   Training output shows per-epoch stats: loss breakdown, policy accuracy, timing, and ETA:
+   ```
+   Epoch   1/50 | loss=1.23 (policy=0.91, value=0.32) | acc=45.2% | 12.3s | ETA: 10.1m [new best]
    ```
 4. Export the best checkpoint to ONNX:
    ```bash
@@ -54,5 +62,4 @@ If you point `generate_data.py` at an engine that skips `i`, add the `--gtp-skip
 
 Each `--gtp-command` is sent once after `boardsize`/`clear_board`, so you can tune search
 limits, threads, or any other MoHex parameter that is available through the GTP shell.
-Once the JSONL file lands in `hex_nn/data`, feed it directly into `train.py` like any
-other dataset.
+Once the JSONL file lands in `data/`, it will be automatically picked up by `train.py`.
