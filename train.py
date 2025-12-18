@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import time
 from pathlib import Path
 
 import torch
@@ -90,7 +91,13 @@ def main() -> None:
 
     for epoch in range(start_epoch, args.epochs):
         model.train()
+        epoch_start = time.time()
         total_loss = 0.0
+        total_policy_loss = 0.0
+        total_value_loss = 0.0
+        correct_predictions = 0
+        total_samples = 0
+
         for states, policies, values in loader:
             states = states.to(device)
             policies = policies.to(device)
@@ -104,16 +111,50 @@ def main() -> None:
             loss.backward()
             optimizer.step()
 
-            total_loss += loss.item() * states.size(0)
+            batch_size = states.size(0)
+            total_loss += loss.item() * batch_size
+            total_policy_loss += policy_loss.item() * batch_size
+            total_value_loss += value_loss.item() * batch_size
 
+            # Calculate policy accuracy
+            pred_moves = policy_logits.argmax(dim=1)
+            target_moves = policies.argmax(dim=1)
+            correct_predictions += (pred_moves == target_moves).sum().item()
+            total_samples += batch_size
+
+        epoch_time = time.time() - epoch_start
         avg_loss = total_loss / len(dataset)
-        print(f"Epoch {epoch+1}/{args.epochs} loss={avg_loss:.4f}")
+        avg_policy_loss = total_policy_loss / len(dataset)
+        avg_value_loss = total_value_loss / len(dataset)
+        policy_acc = 100.0 * correct_predictions / total_samples
+
+        # Calculate ETA
+        epochs_remaining = args.epochs - (epoch + 1)
+        eta_seconds = epochs_remaining * epoch_time
+        if eta_seconds >= 3600:
+            eta_str = f"{eta_seconds / 3600:.1f}h"
+        elif eta_seconds >= 60:
+            eta_str = f"{eta_seconds / 60:.1f}m"
+        else:
+            eta_str = f"{eta_seconds:.0f}s"
+
+        # Build log message
+        is_best = avg_loss < best_loss
+        best_marker = " [new best]" if is_best else ""
+        print(
+            f"Epoch {epoch+1:3d}/{args.epochs} | "
+            f"loss={avg_loss:.4f} (policy={avg_policy_loss:.4f}, value={avg_value_loss:.4f}) | "
+            f"acc={policy_acc:.1f}% | "
+            f"{epoch_time:.1f}s | ETA: {eta_str}{best_marker}"
+        )
 
         checkpoint_path = output_dir / f"epoch_{epoch+1}.pt"
         save_checkpoint(checkpoint_path, model, optimizer, epoch, best_loss)
-        if avg_loss < best_loss:
+        if is_best:
             best_loss = avg_loss
             save_checkpoint(output_dir / "best.pt", model, optimizer, epoch, best_loss)
+
+    print(f"\nTraining complete. Best loss: {best_loss:.4f}")
 
 
 if __name__ == "__main__":
