@@ -14,7 +14,8 @@ from hex_nn.model import HexPolicyValueNet
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Train Hex policy/value network")
-    parser.add_argument("--data", nargs="+", help="JSONL files with self-play samples")
+    parser.add_argument("--data", nargs="+", help="JSONL files with self-play samples (default: all .jsonl files in data/)")
+    parser.add_argument("--data-dir", default="data", help="Directory to scan for .jsonl files (default: data)")
     parser.add_argument("--run-name", default="run_001")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--batch-size", type=int, default=128)
@@ -48,7 +49,21 @@ def get_best_device() -> torch.device:
 def main() -> None:
     args = parse_args()
 
-    dataset = HexDataset(args.data)
+    # Determine data files to use
+    if args.data:
+        data_files = [Path(p) for p in args.data]
+    else:
+        data_dir = Path(args.data_dir)
+        data_files = sorted(data_dir.glob("*.jsonl"))
+        if not data_files:
+            print(f"No .jsonl files found in {data_dir}")
+            return
+
+    print(f"Loading data from {len(data_files)} file(s):")
+    for f in data_files:
+        print(f"  - {f}")
+
+    dataset = HexDataset(data_files)
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, num_workers=2)
 
     device = get_best_device()
