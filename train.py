@@ -8,24 +8,34 @@ import torch
 from torch import nn, optim
 from torch.utils.data import DataLoader
 
-from hex_nn.config import defaults
+from hex_nn.config import defaults, TrainConfig
 from hex_nn.dataset import HexDataset
 from hex_nn.model import HexPolicyValueNet
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Train Hex policy/value network")
-    parser.add_argument("--data", nargs="+", help="JSONL files with self-play samples (default: all .jsonl files in data/)")
-    parser.add_argument("--data-dir", default="data", help="Directory to scan for .jsonl files (default: data)")
-    parser.add_argument("--run-name", default="run_001")
-    parser.add_argument("--epochs", type=int, default=50)
-    parser.add_argument("--batch-size", type=int, default=128)
-    parser.add_argument("--lr", type=float, default=1e-3)
-    parser.add_argument("--weight-decay", type=float, default=1e-4)
-    parser.add_argument("--resume", type=str, default=None)
-    parser.add_argument("--num-blocks", type=int, default=5)
-    parser.add_argument("--channels", type=int, default=6)
-    parser.add_argument("--output-dir", default="checkpoints")
+    cfg = defaults()
+    parser = argparse.ArgumentParser(
+        description="Train Hex policy/value network",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    # Data
+    parser.add_argument("--data", nargs="+", help="JSONL files (default: all .jsonl in data-dir)")
+    parser.add_argument("--data-dir", default=cfg.data_dir, help="Directory to scan for .jsonl files")
+    # Run
+    parser.add_argument("--run-name", default=cfg.run_name)
+    parser.add_argument("--output-dir", default=cfg.output_dir)
+    parser.add_argument("--resume", type=str, default=cfg.resume_checkpoint, help="Resume from checkpoint")
+    # Model
+    parser.add_argument("--num-blocks", type=int, default=cfg.num_blocks, help="ResNet blocks")
+    parser.add_argument("--channels", type=int, default=cfg.num_channels, help="ResNet filters")
+    # Training
+    parser.add_argument("--epochs", type=int, default=cfg.epochs)
+    parser.add_argument("--batch-size", type=int, default=cfg.batch_size)
+    parser.add_argument("--lr", type=float, default=cfg.lr, help="Learning rate")
+    parser.add_argument("--weight-decay", type=float, default=cfg.weight_decay)
+    # Performance
+    parser.add_argument("--num-workers", type=int, default=cfg.num_workers, help="DataLoader workers")
     return parser.parse_args()
 
 
@@ -50,6 +60,16 @@ def get_best_device() -> torch.device:
 def main() -> None:
     args = parse_args()
 
+    # Print config summary
+    print("=" * 60)
+    print("Training Configuration")
+    print("=" * 60)
+    print(f"  Model:       {args.num_blocks} blocks, {args.channels} filters")
+    print(f"  Training:    {args.epochs} epochs, batch_size={args.batch_size}, lr={args.lr}")
+    print(f"  Performance: {args.num_workers} workers")
+    print(f"  Output:      {args.output_dir}/{args.run_name}")
+    print("=" * 60)
+
     # Determine data files to use
     if args.data:
         data_files = [Path(p) for p in args.data]
@@ -60,19 +80,26 @@ def main() -> None:
             print(f"No .jsonl files found in {data_dir}")
             return
 
-    print(f"Loading data from {len(data_files)} file(s):")
+    print(f"\nLoading data from {len(data_files)} file(s):")
     for f in data_files:
         print(f"  - {f}")
 
     dataset = HexDataset(data_files)
-    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True, num_workers=2)
+    loader = DataLoader(
+        dataset,
+        batch_size=args.batch_size,
+        shuffle=True,
+        num_workers=args.num_workers,
+        persistent_workers=args.num_workers > 0,
+        pin_memory=True,
+    )
 
     device = get_best_device()
     print("using device: " + device.type)
     print(
         f"training on {len(dataset)} samples, {len(loader)} batches of size {args.batch_size} on {device}"
     )
-    model = HexPolicyValueNet(input_channels=args.channels, num_blocks=args.num_blocks).to(device)
+    model = HexPolicyValueNet(channels=args.channels, num_blocks=args.num_blocks).to(device)
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     criterion_policy = nn.CrossEntropyLoss()
     criterion_value = nn.MSELoss()
