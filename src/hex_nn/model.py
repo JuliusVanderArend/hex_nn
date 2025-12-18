@@ -26,7 +26,7 @@ class ResidualBlock(nn.Module):
 
 
 class HexPolicyValueNet(nn.Module):
-    def __init__(self, input_channels: int = 6, channels: int = 64, num_blocks: int = 5) -> None:
+    def __init__(self, input_channels: int = 6, channels: int = 128, num_blocks: int = 5) -> None:
         super().__init__()
         self.input_conv = nn.Sequential(
             nn.Conv2d(input_channels, channels, kernel_size=3, padding=1),
