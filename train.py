@@ -6,7 +6,7 @@ from pathlib import Path
 
 import torch
 from torch import nn, optim
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, random_split
 
 from hex_nn.config import defaults, TrainConfig
 from hex_nn.dataset import HexDataset
@@ -34,6 +34,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--batch-size", type=int, default=cfg.batch_size)
     parser.add_argument("--lr", type=float, default=cfg.lr, help="Learning rate")
     parser.add_argument("--weight-decay", type=float, default=cfg.weight_decay)
+    parser.add_argument("--val-split", type=float, default=0.1, help="Validation split ratio (default: 0.1)")
     # Performance
     parser.add_argument("--num-workers", type=int, default=cfg.num_workers, help="DataLoader workers")
     return parser.parse_args()
@@ -84,21 +85,38 @@ def main() -> None:
     for f in data_files:
         print(f"  - {f}")
 
-    dataset = HexDataset(data_files)
-    loader = DataLoader(
-        dataset,
+    full_dataset = HexDataset(data_files)
+
+    # Split into train and validation sets
+    val_size = int(len(full_dataset) * args.val_split)
+    train_size = len(full_dataset) - val_size
+    train_dataset, val_dataset = random_split(
+        full_dataset,
+        [train_size, val_size],
+        generator=torch.Generator().manual_seed(42),  # Reproducible split
+    )
+
+    train_loader = DataLoader(
+        train_dataset,
         batch_size=args.batch_size,
         shuffle=True,
         num_workers=args.num_workers,
         persistent_workers=args.num_workers > 0,
         pin_memory=True,
     )
+    val_loader = DataLoader(
+        val_dataset,
+        batch_size=args.batch_size,
+        shuffle=False,
+        num_workers=args.num_workers,
+        persistent_workers=args.num_workers > 0,
+        pin_memory=True,
+    )
 
     device = get_best_device()
-    print("using device: " + device.type)
-    print(
-        f"training on {len(dataset)} samples, {len(loader)} batches of size {args.batch_size} on {device}"
-    )
+    print(f"using device: {device.type}")
+    print(f"train: {train_size} samples, {len(train_loader)} batches")
+    print(f"val:   {val_size} samples, {len(val_loader)} batches")
     model = HexPolicyValueNet(channels=args.channels, num_blocks=args.num_blocks).to(device)
     optimizer = optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     criterion_policy = nn.CrossEntropyLoss()
@@ -117,15 +135,17 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
 
     for epoch in range(start_epoch, args.epochs):
-        model.train()
         epoch_start = time.time()
-        total_loss = 0.0
-        total_policy_loss = 0.0
-        total_value_loss = 0.0
-        correct_predictions = 0
-        total_samples = 0
 
-        for states, policies, values in loader:
+        # Training phase
+        model.train()
+        train_loss = 0.0
+        train_policy_loss = 0.0
+        train_value_loss = 0.0
+        train_correct = 0
+        train_samples = 0
+
+        for states, policies, values in train_loader:
             states = states.to(device)
             policies = policies.to(device)
             values = values.to(device)
@@ -139,21 +159,50 @@ def main() -> None:
             optimizer.step()
 
             batch_size = states.size(0)
-            total_loss += loss.item() * batch_size
-            total_policy_loss += policy_loss.item() * batch_size
-            total_value_loss += value_loss.item() * batch_size
+            train_loss += loss.item() * batch_size
+            train_policy_loss += policy_loss.item() * batch_size
+            train_value_loss += value_loss.item() * batch_size
+            train_correct += (policy_logits.argmax(dim=1) == policies.argmax(dim=1)).sum().item()
+            train_samples += batch_size
 
-            # Calculate policy accuracy
-            pred_moves = policy_logits.argmax(dim=1)
-            target_moves = policies.argmax(dim=1)
-            correct_predictions += (pred_moves == target_moves).sum().item()
-            total_samples += batch_size
+        # Validation phase
+        model.eval()
+        val_loss = 0.0
+        val_policy_loss = 0.0
+        val_value_loss = 0.0
+        val_correct = 0
+        val_samples = 0
+
+        with torch.no_grad():
+            for states, policies, values in val_loader:
+                states = states.to(device)
+                policies = policies.to(device)
+                values = values.to(device)
+
+                policy_logits, value_pred = model(states)
+                policy_loss = criterion_policy(policy_logits, policies.argmax(dim=1))
+                value_loss = criterion_value(value_pred, values)
+                loss = policy_loss + value_loss
+
+                batch_size = states.size(0)
+                val_loss += loss.item() * batch_size
+                val_policy_loss += policy_loss.item() * batch_size
+                val_value_loss += value_loss.item() * batch_size
+                val_correct += (policy_logits.argmax(dim=1) == policies.argmax(dim=1)).sum().item()
+                val_samples += batch_size
 
         epoch_time = time.time() - epoch_start
-        avg_loss = total_loss / len(dataset)
-        avg_policy_loss = total_policy_loss / len(dataset)
-        avg_value_loss = total_value_loss / len(dataset)
-        policy_acc = 100.0 * correct_predictions / total_samples
+
+        # Calculate averages
+        train_loss /= train_samples
+        train_policy_loss /= train_samples
+        train_value_loss /= train_samples
+        train_acc = 100.0 * train_correct / train_samples
+
+        val_loss /= val_samples
+        val_policy_loss /= val_samples
+        val_value_loss /= val_samples
+        val_acc = 100.0 * val_correct / val_samples
 
         # Calculate ETA
         epochs_remaining = args.epochs - (epoch + 1)
@@ -165,23 +214,23 @@ def main() -> None:
         else:
             eta_str = f"{eta_seconds:.0f}s"
 
-        # Build log message
-        is_best = avg_loss < best_loss
+        # Use validation loss for best model selection
+        is_best = val_loss < best_loss
         best_marker = " [new best]" if is_best else ""
         print(
             f"Epoch {epoch+1:3d}/{args.epochs} | "
-            f"loss={avg_loss:.4f} (policy={avg_policy_loss:.4f}, value={avg_value_loss:.4f}) | "
-            f"acc={policy_acc:.1f}% | "
+            f"train: loss={train_loss:.4f} acc={train_acc:.1f}% | "
+            f"val: loss={val_loss:.4f} acc={val_acc:.1f}% | "
             f"{epoch_time:.1f}s | ETA: {eta_str}{best_marker}"
         )
 
         checkpoint_path = output_dir / f"epoch_{epoch+1}.pt"
         save_checkpoint(checkpoint_path, model, optimizer, epoch, best_loss)
         if is_best:
-            best_loss = avg_loss
+            best_loss = val_loss
             save_checkpoint(output_dir / "best.pt", model, optimizer, epoch, best_loss)
 
-    print(f"\nTraining complete. Best loss: {best_loss:.4f}")
+    print(f"\nTraining complete. Best val loss: {best_loss:.4f}")
 
 
 if __name__ == "__main__":
