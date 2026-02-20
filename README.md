@@ -1,6 +1,5 @@
 # hex_nn
-
-Convolutional Neural Network for the Hex game.
+This repository is a compact, end-to-end pipeline for training a policy/value neural network for the game of Hex from self-play data with pretraining using master/teacher game samples, validating it, checkpointing runs, and exporting the trained model to ONNX for lightweight inference with my runtime hex engine/search: https://github.com/JuliusVanderArend/hex. 
 
 ## Data pipeline
 
